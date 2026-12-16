@@ -7,7 +7,10 @@ class User extends Model {
                 name: Sequelize.STRING,
                 email:Sequelize.STRING,
                 password_hash: Sequelize.STRING,      //TRASNFORMA A SENHA EM HASH "$2b$10$K8..." MESMO QUE SENHA É FEITA EM STRING
-                admin: Sequelize.BOOLEAN,
+                admin: {
+                    type: Sequelize.BOOLEAN,
+                    defaultValue: false,
+                },
             },
             {
                 sequelize,

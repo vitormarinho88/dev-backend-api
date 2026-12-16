@@ -21,7 +21,6 @@ class UserController {
      name: Yup.string().required(),
      email: Yup.string().email().required(),
      password: Yup.string().min(6).required(),
-     admin: Yup.boolean(),
    });
 
    try {
@@ -31,7 +30,7 @@ class UserController {
    }
 
 
-    const {name, email, password, admin} = request.body;   //desestruturação
+    const {name, email, password} = request.body;   //desestruturação
    
  
     const existingUser = await User.findOne({
@@ -58,10 +57,9 @@ class UserController {
         name,
         email,
         password_hash,
-        admin,
     });
 
-    return response.status(201).json()({
+    return response.status(201).json({
         id: user.id,
         name: user.name,
         email: user.email,
