@@ -18,15 +18,15 @@ class SessionsController {
 
       
         
-      const emailOrPasswordIncorrect = () => {
-        return response.status(400).json({error: 'Email ou senhas incorretos !'});
+      const invalidCredentials = () => {
+        return response.status(400).json({error: 'E-mail ou senha inválidos.'});
       };
 
 
 
 
        if(!isValid){
-         emailOrPasswordIncorrect();
+         return invalidCredentials();
        }
 
       const { email, password } = request.body; 
@@ -39,7 +39,7 @@ class SessionsController {
       });
 
        if (!existingUser){
-       emailOrPasswordIncorrect();
+       return invalidCredentials();
       }
 
       const isPasswordCorrect = await bcrypt.compare(
@@ -49,7 +49,7 @@ class SessionsController {
       
 
       if(!isPasswordCorrect){
-       emailOrPasswordIncorrect();
+       return invalidCredentials();
       }
      
      const token = jwt.sign({id: existingUser.id , admin: existingUser.admin, name:existingUser.name, } , authConfig.secret,
