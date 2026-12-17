@@ -1,33 +1,50 @@
-import jwt  from 'jsonwebtoken';
+import jwt from 'jsonwebtoken';
+import { validate as isValidUuid } from 'uuid';
 import authConfig from '../../config/auth.js';
 
-const authMiddleware = (request , response, next) => {
-   
-    const authToken = request.headers.authorization;
-     
-    if(!authToken){
-        return response.status(401).json({error: 'Token not provided'});
-    }
+const authMiddleware = (request, response, next) => {
+  const authorization = request.headers?.authorization;
 
-   const token = authToken.split(' ')[1];  // Buscar token depois do  'Bearer'
+  if (typeof authorization !== 'string' || authorization.trim().length === 0) {
+    return response.status(401).json({ error: 'Token not provided' });
+  }
 
-   try {
-    jwt.verify(token, authConfig.secret,(error, decoded) => {
-        
-        if(error){
-            throw Error();
-        }
-       
+  const match = /^Bearer\s+(\S+)$/i.exec(authorization.trim());
+  if (!match) {
+    return response.status(401).json({ error: 'Token is invalid' });
+  }
 
-        request.userId = decoded.id; 
-        request.userName = decoded.name;
-        request.userIsAdmin = decoded.admin;
+  let decoded;
+  try {
+    decoded = jwt.verify(match[1], authConfig.secret, {
+      algorithms: ['HS256'],
     });
-   } catch (error) {
-     return response.status(401).json({error: 'Token is invalid'});
-   }
-    
-   return next();
+  } catch {
+    return response.status(401).json({ error: 'Token is invalid' });
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    typeof decoded !== 'object' ||
+    decoded === null ||
+    Array.isArray(decoded) ||
+    !isValidUuid(decoded.id) ||
+    typeof decoded.name !== 'string' ||
+    typeof decoded.admin !== 'boolean' ||
+    !Number.isSafeInteger(decoded.iat) ||
+    decoded.iat > now ||
+    !Number.isSafeInteger(decoded.exp) ||
+    decoded.exp <= now ||
+    decoded.exp <= decoded.iat
+  ) {
+    return response.status(401).json({ error: 'Token is invalid' });
+  }
+
+  request.userId = decoded.id;
+  request.userName = decoded.name;
+  request.userIsAdmin = decoded.admin;
+
+  return next();
 };
 
 export default authMiddleware;
