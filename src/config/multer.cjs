@@ -34,7 +34,7 @@ Ela monta um caminho absoluto a partir de partes relativas —
 
 const {v4} = require('uuid');
 ->Aqui está sua dúvida: sim, uuid é uma biblioteca 
-(precisa ser instalada via npm install uuid). Ela gera UUIDs 
+(precisa ser instalada via pnpm add uuid). Ela gera UUIDs 
 (Universally Unique Identifiers) — identificadores 
 únicos universais, tipo: 110ec58a-a0f2-4ac4-8393-c866d813b8d1
 
