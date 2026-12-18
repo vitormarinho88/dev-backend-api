@@ -6,6 +6,8 @@ import { test } from 'node:test';
 
 const jwtSecret = randomBytes(32).toString('base64url');
 process.env.JWT_SECRET = jwtSecret;
+process.env.AUTH_MODE = 'bearer';
+process.env.NODE_ENV = 'test';
 
 const { default: authMiddleware } = await import('../src/app/middlewares/auth.js');
 const validUserId = uuidv4();
@@ -40,9 +42,13 @@ function makeResponse() {
   };
 }
 
-function authenticate(authorization) {
+function authenticate(authorization, cookieToken) {
+  const cookies = cookieToken === undefined
+    ? {}
+    : { devgamers_session: cookieToken };
   const request = {
     headers: authorization === undefined ? {} : { authorization },
+    cookies,
   };
   const response = makeResponse();
   let nextCalls = 0;
@@ -75,6 +81,18 @@ test('valid HS256 token authenticates and exposes only verified claims', () => {
   assert.equal(request.userId, validUserId);
   assert.equal(request.userName, 'Test User');
   assert.equal(request.userIsAdmin, false);
+});
+
+test('Bearer mode rejects a conflicting session cookie', () => {
+  const bearerToken = makeToken();
+  const otherIdentityCookie = makeToken({ id: uuidv4() });
+  const { response, nextCalls } = authenticate(
+    `Bearer ${bearerToken}`,
+    otherIdentityCookie,
+  );
+
+  assert.equal(response.statusCode, 401);
+  assert.equal(nextCalls, 0);
 });
 
 test('token payload tampering is rejected', () => {

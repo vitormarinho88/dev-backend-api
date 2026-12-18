@@ -8,6 +8,8 @@ import User from '../src/app/models/user.js';
 
 const jwtSecret = randomBytes(32).toString('base64url');
 process.env.JWT_SECRET = jwtSecret;
+process.env.AUTH_MODE = 'bearer';
+process.env.NODE_ENV = 'test';
 
 const [{ default: sessionsController }, { default: authConfig }] = await Promise.all([
   import('../src/app/controllers/sessionsController.js'),
@@ -45,6 +47,10 @@ function makeResponse() {
     statusCode: undefined,
     body: undefined,
     jsonCalls: 0,
+    cookieCalls: 0,
+    headers: {},
+    set(headers) { Object.assign(this.headers, headers); return this; },
+    cookie() { this.cookieCalls += 1; return this; },
     status(code) {
       this.statusCode = code;
       return this;
@@ -85,7 +91,11 @@ test('unknown email returns the generic login error and stops execution', async 
   assert.deepEqual(response.body, invalidCredentialsBody);
   assert.equal(response.jsonCalls, 1);
   assert.equal(lookupCalls, 1);
-  assert.deepEqual(lastLookup, { where: { email: 'missing@example.com' } });
+  assert.deepEqual(lastLookup, {
+    where: { email: 'missing@example.com' },
+    attributes: ['id', 'name', 'email', 'admin', 'password_hash'],
+  });
+  assert.equal(response.headers['Cache-Control'], 'no-store');
 });
 
 test('incorrect password returns exactly the same status and body as unknown email', async () => {
@@ -118,6 +128,8 @@ test('valid credentials retain the login response shape and generate a valid JWT
 
   assert.equal(response.statusCode, 201);
   assert.equal(response.jsonCalls, 1);
+  assert.equal(response.cookieCalls, 0);
+  assert.equal(response.headers['Cache-Control'], 'no-store');
   assert.deepEqual(Object.keys(response.body), ['id', 'name', 'email', 'admin', 'token']);
   assert.equal(response.body.id, databaseUser.id);
   assert.equal(response.body.name, databaseUser.name);

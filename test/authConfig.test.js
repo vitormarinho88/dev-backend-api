@@ -17,13 +17,16 @@ function runIsolatedNode(code, { secret, extraEnv = {} } = {}) {
   const testEnv = {
     ...process.env,
     DOTENV_CONFIG_PATH: resolve(tmpdir(), `dev-gamers-no-env-${process.pid}.env`),
-    ...extraEnv,
   };
   delete testEnv.JWT_SECRET;
+  delete testEnv.CSRF_SECRET;
+  delete testEnv.AUTH_MODE;
+  delete testEnv.NODE_ENV;
 
   if (secret !== undefined) {
     testEnv.JWT_SECRET = secret;
   }
+  Object.assign(testEnv, extraEnv);
 
   return spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
     cwd: process.cwd(),
@@ -113,6 +116,95 @@ test('tokens signed with a prior key fail verification after rotation', () => {
   assert.doesNotMatch(result.stdout + result.stderr, new RegExp(priorSecret));
 });
 
+test('Bearer remains the default and cookie lifetime matches the seven-day JWT lifetime', () => {
+  const secret = randomBytes(32).toString('base64url');
+  const result = runIsolatedNode(`
+    import authConfig from ${JSON.stringify(authConfigUrl)};
+    process.stdout.write(JSON.stringify({
+      mode: authConfig.mode,
+      expiresInSeconds: authConfig.expiresInSeconds,
+      cookie: authConfig.cookie,
+    }));
+  `, {
+    secret,
+    extraEnv: { NODE_ENV: 'development' },
+  });
+  const output = parseOutput(result);
+
+  assert.equal(output.mode, 'bearer');
+  assert.equal(output.expiresInSeconds, 7 * 24 * 60 * 60);
+  assert.deepEqual(output.cookie, {
+    name: 'devgamers_session',
+    options: {
+      httpOnly: true,
+      secure: false,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    },
+  });
+});
+
+test('cookie authentication requires an explicit non-production environment', () => {
+  const secret = randomBytes(32).toString('base64url');
+  const result = runIsolatedNode(`await import(${JSON.stringify(authConfigUrl)});`, {
+    secret,
+    extraEnv: { AUTH_MODE: 'cookie', NODE_ENV: 'production' },
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /restricted to explicit development or test environments/);
+});
+
+test('cookie mode rejects missing, malformed, repetitive or reused CSRF keys without logging them', () => {
+  const secret = randomBytes(32).toString('base64url');
+  for (const value of [undefined, '', randomBytes(12).toString('hex'), 'A'.repeat(43), secret, secret + '=']) {
+    const extraEnv = { AUTH_MODE: 'cookie', NODE_ENV: 'test' };
+    if (value !== undefined) extraEnv.CSRF_SECRET = value;
+    const result = runIsolatedNode(`await import(${JSON.stringify(authConfigUrl)});`, { secret, extraEnv });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /CSRF_SECRET/);
+    if (value) assert.ok(!(result.stderr + result.stdout).includes(value));
+  }
+});
+
+test('a valid CSRF key is stable across restarts and does not enable cookies in production', () => {
+  const options = {
+    secret: randomBytes(32).toString('base64url'),
+    extraEnv: {
+      AUTH_MODE: 'cookie', NODE_ENV: 'development',
+      CSRF_SECRET: randomBytes(32).toString('base64url'),
+    },
+  };
+  const code = `
+    import authConfig from ${JSON.stringify(authConfigUrl)};
+    process.stdout.write(JSON.stringify(authConfig.csrf.key.toString('base64url') === process.env.CSRF_SECRET));
+  `;
+  assert.equal(parseOutput(runIsolatedNode(code, options)), true);
+  assert.equal(parseOutput(runIsolatedNode(code, options)), true);
+  options.extraEnv.NODE_ENV = 'production';
+  const result = runIsolatedNode(code, options);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /restricted to explicit development or test environments/);
+});
+
+test('cookie attributes remain Secure in production and cannot be disabled by mode configuration', () => {
+  const secret = randomBytes(32).toString('base64url');
+  const result = runIsolatedNode(`
+    import authConfig from ${JSON.stringify(authConfigUrl)};
+    process.stdout.write(JSON.stringify(authConfig.cookie.options));
+  `, {
+    secret,
+    extraEnv: {
+      AUTH_MODE: 'bearer',
+      NODE_ENV: 'production',
+      SESSION_COOKIE_SECURE: 'false',
+    },
+  });
+
+  assert.equal(parseOutput(result).secure, true);
+});
+
 test('login signs the response token without exposing the JWT secret', () => {
   const secret = randomBytes(32).toString('base64url');
   const code = `
@@ -136,6 +228,8 @@ test('login signs the response token without exposing the JWT secret', () => {
     const response = {
       statusCode: undefined,
       body: undefined,
+      headers: {},
+      set(headers) { Object.assign(this.headers, headers); return this; },
       status(code) { this.statusCode = code; return this; },
       json(body) { this.body = body; return this; },
     };
@@ -152,6 +246,7 @@ test('login signs the response token without exposing the JWT secret', () => {
     process.stdout.write(JSON.stringify({
       statusCode: response.statusCode,
       tokenVerified: verified.id === 'test-user-id',
+      cacheControl: response.headers['Cache-Control'],
       secretInResponse: serializedResponse.includes(authConfig.secret),
       secretInLogs: capturedLogs.join(' ').includes(authConfig.secret),
     }));
@@ -161,6 +256,7 @@ test('login signs the response token without exposing the JWT secret', () => {
 
   assert.equal(output.statusCode, 201);
   assert.equal(output.tokenVerified, true);
+  assert.equal(output.cacheControl, 'no-store');
   assert.equal(output.secretInResponse, false);
   assert.equal(output.secretInLogs, false);
   assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
