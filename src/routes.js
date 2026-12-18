@@ -5,6 +5,8 @@ import sessionsController from './app/controllers/sessionsController.js';
 import productController from './app/controllers/productController.js';
 import multerConfig from './config/multer.cjs';
 import authMiddleware from "./app/middlewares/auth.js";
+import authConfig from './config/auth.js';
+import csrfMiddleware, { csrfOrigin } from './app/middlewares/csrf.js';
 import categoryController from './app/controllers/categoryController.js';
 import adminMiddleware from "./app/middlewares/admin.js";
 import OrderController from "./app/controllers/orderController.js";
@@ -15,14 +17,19 @@ const routes = new Router();
 
 const upload = multer(multerConfig);
 
-routes.post('/users', userController.store);
-routes.post('/sessions', sessionsController.store); 
+if (authConfig.mode === 'cookie') {
+  routes.get('/sessions/csrf', csrfOrigin, sessionsController.csrf);
+}
+routes.post('/users', csrfMiddleware, userController.store);
+routes.post('/sessions', csrfMiddleware, sessionsController.store);
+routes.delete('/sessions', csrfMiddleware, sessionsController.destroy);
 routes.get('/products', productController.index);
 routes.get('/categories', categoryController.index);
 
 
 
-routes.use(authMiddleware);
+routes.use(authMiddleware, csrfMiddleware);
+routes.get('/sessions/me', sessionsController.show);
 routes.post('/products',adminMiddleware, upload.single('file'), productController.store);
 routes.put('/products/:id', adminMiddleware , upload.single('file'), productController.update);
 routes.get('/products', productController.index);

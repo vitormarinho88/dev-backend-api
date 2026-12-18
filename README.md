@@ -222,7 +222,10 @@ Exemplo:
 ```env
 APP_URL=http://localhost:3001
 
-AUTH_SECRET=sua_chave_secreta
+JWT_SECRET=<gere um valor aleatorio seguro de pelo menos 32 bytes>
+NODE_ENV=development
+AUTH_MODE=bearer
+CORS_ALLOWED_ORIGINS=http://localhost:5173
 
 DB_HOST=localhost
 DB_PORT=5432
@@ -260,6 +263,12 @@ A API estará disponível em:
 ```text
 http://localhost:3001
 ```
+
+### Autenticação por sessão e testes
+
+Consulte [a infraestrutura de sessão FE-02.1](docs/security/FE-02.1-cookie-auth.md) e [a proteção CSRF FE-02.2](docs/security/FE-02.2-csrf-protection.md). O padrão continua sendo Bearer. Para testar cookies em desenvolvimento, configure também `CSRF_SECRET` e obtenha o token com `GET /sessions/csrf` antes e depois do login.
+
+Execute os testes existentes com `node --test`.
 
 ---
 
