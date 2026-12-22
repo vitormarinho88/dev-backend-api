@@ -189,7 +189,8 @@ test("only current PostgreSQL admin access permits a global query, even within o
 test("a missing account cannot read or create orders with its old cookie", async () => {
   const headers = await writeHeaders(account("Deleted", true));
   assert.equal((await fetch(baseUrl, { headers })).status, 401);
-  assert.equal((await write(headers, { products: [] })).status, 401);
+  const cart = { products: [{ id: product.id, quantity: 2 }] };
+  assert.equal((await write(headers, cart)).status, 401);
   assert.equal(find.mock.callCount(), 0);
   assert.equal(catalog.mock.callCount(), 0);
   assert.equal(create.mock.callCount(), 0);
@@ -202,7 +203,7 @@ test("access lookup errors stop all operations before MongoDB", async () => {
   const headers = await writeHeaders(admin);
   for (const result of [
     await fetch(baseUrl, { headers }),
-    await write(headers, { products: [] }),
+    await write(headers, { products: [{ id: product.id, quantity: 2 }] }),
     await write(headers, { status: "Entregue" }, orderA._id),
   ]) {
     assert.equal(result.status, 500);

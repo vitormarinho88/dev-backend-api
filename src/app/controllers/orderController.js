@@ -1,20 +1,7 @@
 import { isObjectIdOrHexString } from "mongoose";
 import * as Yup from "yup";
 import { findCurrentAccess } from "../middlewares/admin.js";
-import Category from "../models/category.js";
-import Product from "../models/product.js";
 import Order from "../schemas/Order.js";
-
-const createSchema = Yup.object({
-  products: Yup.array()
-    .of(
-      Yup.object({
-        id: Yup.number().integer().required(),
-        quantity: Yup.number().required(),
-      }).required(),
-    )
-    .required(),
-}).required();
 
 const updateSchema = Yup.object({
   status: Yup.string().required(),
@@ -28,38 +15,12 @@ function internalError(response) {
 
 class OrderController {
   async store(request, response) {
-    try {
-      createSchema.validateSync(request.body, {
-        abortEarly: false,
-        strict: true,
-      });
-    } catch (err) {
-      return response.status(400).json({ error: err.errors });
-    }
-
     const { userId, userName } = request;
-    const { products } = request.body;
 
     try {
-      if (!(await findCurrentAccess(userId))) {
-        return response.status(401).json({ error: "Unauthorized" });
-      }
-
-      const catalog = await Product.findAll({
-        where: { id: products.map(({ id }) => id) },
-        include: { model: Category, as: "category", attributes: ["name"] },
-      });
-
       const order = await Order.create({
         user: { id: userId, name: userName },
-        products: catalog.map((product) => ({
-          id: product.id,
-          name: product.name,
-          price: product.price,
-          url: product.url,
-          category: product.category.name,
-          quantity: products.find(({ id }) => id === product.id).quantity,
-        })),
+        products: request.checkout.products,
         status: "Pedido Realizado",
       });
 

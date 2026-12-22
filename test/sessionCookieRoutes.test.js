@@ -476,9 +476,19 @@ test("reading CSRF in a second tab preserves the first token and allows an authe
   const body = await second.json();
   assert.deepEqual(Object.keys(body), ["csrfToken"]);
   assert.ok(body.csrfToken === headers["X-CSRF-Token"]);
-  t.mock.method(Product, "findAll", async () => []);
+  t.mock.method(Product, "findAll", async () => [
+    {
+      id: 7,
+      name: "Keyboard",
+      price: 1000,
+      url: "/keyboard.png",
+      category: { name: "Accessories" },
+    },
+  ]);
   const create = t.mock.method(Order, "create", async (order) => order);
-  const response = await write("/order", "POST", headers, { products: [] });
+  const response = await write("/order", "POST", headers, {
+    products: [{ id: 7, quantity: 1 }],
+  });
   assert.equal(response.status, 201);
   assert.equal((await response.json()).user.id, databaseUser.id);
   assert.equal(create.mock.callCount(), 1);

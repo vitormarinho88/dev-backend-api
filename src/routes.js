@@ -10,6 +10,7 @@ import sessionsController from "./app/controllers/sessionsController.js";
 import userController from "./app/controllers/userController.js";
 import adminMiddleware from "./app/middlewares/admin.js";
 import authMiddleware from "./app/middlewares/auth.js";
+import checkout from "./app/middlewares/checkout.js";
 import csrfMiddleware, { csrfOrigin } from "./app/middlewares/csrf.js";
 import multerConfig from "./config/multer.cjs";
 
@@ -54,10 +55,14 @@ routes.put(
 );
 routes.get("/categories", categoryController.index);
 
-routes.post("/order", OrderController.store);
+routes.post("/order", checkout, OrderController.store);
 routes.get("/order", OrderController.index);
 routes.put("/order/:id", adminMiddleware, OrderController.update);
 
-routes.post("/create-payment-intent", CreatePaymentIntentController.store);
+routes.post(
+  "/create-payment-intent",
+  checkout,
+  CreatePaymentIntentController.store,
+);
 
 export default routes;

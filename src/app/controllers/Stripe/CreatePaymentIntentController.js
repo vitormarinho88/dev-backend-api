@@ -1,49 +1,38 @@
-import Stripe from 'stripe';
-import * as Yup from 'yup';
-import 'dotenv/config';
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+import "dotenv/config";
+import Stripe from "stripe";
 
-
-const calculateOrderAmount = (items) => {
-const total = items.reduce((acc, current) => {
-return current.price * current.quantity + acc
-}, 0)
-return total * 100;
-};
-
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
+  maxNetworkRetries: 0,
+});
+export const paymentIntents = stripe.paymentIntents;
 
 class CreatePaymentIntentController {
-async store(request, response) {
-
-    const schema = Yup.object().shape({
-        products: Yup.array().required().of(
-            Yup.object({
-                id: Yup.number().required(),
-                quantity: Yup.number().required(),
-                price: Yup.number().required(),
-            })
-        )
-    });
-
+  async store(request, response) {
+    response.set("Cache-Control", "no-store");
     try {
-        schema.validateSync(request.body, { abortEarly: false, strict: true });
-    } catch (err) {
-        return response.status(400).json({ error: err.errors });
+      const intent = await paymentIntents.create({
+        amount: request.checkout.amountCents,
+        currency: "brl",
+        automatic_payment_methods: { enabled: true },
+        metadata: { userId: request.userId },
+      });
+
+      if (!intent.id || !intent.client_secret) {
+        return response
+          .status(502)
+          .json({ error: "Payment service unavailable" });
+      }
+
+      return response.json({
+        clientSecret: intent.client_secret,
+        dpmCheckerLink: `https://dashboard.stripe.com/settings/payment_methods/review?transaction_id=${intent.id}`,
+      });
+    } catch {
+      return response
+        .status(502)
+        .json({ error: "Payment service unavailable" });
     }
-
-    const { products } = request.body;
-
-    const amount = calculateOrderAmount(request.body.products);
-
-    const paymentIntent = await stripe.paymentIntents.create({ amount, currency: 'brl', automatic_payment_methods: { enabled: true, }, });
-
-    response.json({
-        clientSecret: paymentIntent.client_secret,
-        dpmCheckerLink: `https://dashboard.stripe.com/settings/payment_methods/review?transaction_id=${paymentIntent.id}`,
-    });
+  }
 }
-
-}
-
 
 export default new CreatePaymentIntentController();
