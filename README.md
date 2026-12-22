@@ -107,13 +107,9 @@ A comunicação com o banco relacional é realizada utilizando **Sequelize**, in
 
 ## 🔐 Autenticação
 
-A API possui fluxo de autenticação baseado em **JWT**, permitindo controlar o acesso a determinadas rotas.
+O navegador envia o JWT HS256 exclusivamente pelo cookie HttpOnly `devgamers_session`. A sessão dura sete dias. O login devolve apenas `id`, `name`, `email` e `admin`. O servidor consulta o banco para autorizar operações administrativas.
 
-Também existem middlewares responsáveis por verificar:
-
-* Usuário autenticado
-* Permissões administrativas
-* Acesso a determinados recursos
+Todas as escritas exigem a origem autorizada e o par de cookie e cabeçalho CSRF, inclusive cadastro, login e logout. O transporte Bearer foi removido na [FE-03.1](docs/security/FE-03.1-remove-legacy-bearer.md). Produção continua bloqueada.
 
 ---
 
@@ -130,8 +126,8 @@ Entre os principais recursos desenvolvidos estão:
 ### 🔑 Sessão
 
 * Login
-* Geração de token
-* Autenticação através de JWT
+* Identidade atual em `GET /sessions/me`
+* Proteção CSRF e logout confirmado pelo servidor
 
 ### 📦 Produtos
 
@@ -161,15 +157,7 @@ O projeto possui um fluxo para criação de pedidos, relacionando:
 
 ## 🧪 Testes da API
 
-Durante o desenvolvimento, os endpoints são testados utilizando o **Insomnia**.
-
-Exemplo de requisição:
-
-```http
-POST http://localhost:3001/order
-```
-
-Através do Insomnia é possível testar diferentes métodos HTTP, payloads, autenticação e respostas da API.
+No Insomnia, ative a persistência de cookies, desative a autenticação por cabeçalho e envie `Origin: http://localhost:5173`. Obtenha `csrfToken` de `GET /sessions/csrf` antes do login. Use-o em `X-CSRF-Token` ao enviar `POST /sessions`. Consulte o token novamente após o login para as escritas autenticadas. Veja [o contrato e um exemplo](docs/security/FE-03.1-remove-legacy-bearer.md#contrato-http).
 
 ---
 
@@ -215,42 +203,17 @@ pnpm install
 
 ### 3. Configure as variáveis de ambiente
 
-Crie um arquivo `.env` na raiz do projeto e configure as informações necessárias para conexão com os bancos de dados e autenticação.
+Use [.env.example](.env.example) como modelo para um novo `.env` local. Preserve os valores existentes. Configure `NODE_ENV=development`, `CORS_ALLOWED_ORIGINS=http://localhost:5173`, uma chave Stripe de teste e dois segredos independentes. Gere `JWT_SECRET` com pelo menos 32 bytes aleatórios e `CSRF_SECRET` com outros 32 bytes codificados em base64url sem preenchimento. Nunca os inclua no Git.
 
-Exemplo:
+Omita `AUTH_MODE`. O valor antigo `cookie` é aceito por compatibilidade. Qualquer outro valor, inclusive `bearer`, impede a inicialização.
 
-```env
-APP_URL=http://localhost:3001
+### 4. Inicie os bancos de desenvolvimento
 
-JWT_SECRET=<gere um valor aleatorio seguro de pelo menos 32 bytes>
-NODE_ENV=development
-AUTH_MODE=bearer
-CORS_ALLOWED_ORIGINS=http://localhost:5173
+Inicie as instâncias locais do PostgreSQL (`dev-gamers`, porta 5432) e do MongoDB (`devbackend`, porta 27017). As conexões estão em `src/config/database.cjs` e `src/database/index.js`.
 
-DB_HOST=localhost
-DB_PORT=5432
-DB_USERNAME=seu_usuario
-DB_PASSWORD=sua_senha
-DB_DATABASE=seu_database
-```
+### 5. Confira as migrations
 
-> Os nomes e valores das variáveis devem seguir a configuração utilizada no projeto.
-
-### 4. Inicie os containers
-
-Com o Docker configurado:
-
-```bash
-docker compose up -d
-```
-
-### 5. Execute as migrations
-
-Caso o projeto esteja configurado para utilizar Sequelize CLI:
-
-```bash
-pnpm sequelize db:migrate
-```
+Em um banco de desenvolvimento novo, revise as migrations e aplique as necessárias com `pnpm exec sequelize-cli db:migrate`. A FE-03.1 não exige mudança de esquema.
 
 ### 6. Inicie a aplicação
 
@@ -266,7 +229,7 @@ http://localhost:3001
 
 ### Autenticação por sessão e testes
 
-Consulte [a infraestrutura de sessão FE-02.1](docs/security/FE-02.1-cookie-auth.md) e [a proteção CSRF FE-02.2](docs/security/FE-02.2-csrf-protection.md). O padrão continua sendo Bearer. Para testar cookies em desenvolvimento, configure também `CSRF_SECRET` e obtenha o token com `GET /sessions/csrf` antes e depois do login.
+Consulte [a autenticação por cookie](docs/security/FE-02.1-cookie-auth.md), [a proteção CSRF](docs/security/FE-02.2-csrf-protection.md) e [a migração FE-03.1](docs/security/FE-03.1-remove-legacy-bearer.md). No Front-End, configure `VITE_API_BASE_URL=http://localhost:3001` e use a origem exata `http://localhost:5173`.
 
 Execute os testes existentes com `node --test`.
 
