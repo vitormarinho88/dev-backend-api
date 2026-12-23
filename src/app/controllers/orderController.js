@@ -1,10 +1,49 @@
 import { isObjectIdOrHexString } from "mongoose";
 import * as Yup from "yup";
 import { findCurrentAccess } from "../middlewares/admin.js";
-import Order from "../schemas/Order.js";
+import Order from "../schemas/order.js";
+
+export const operationalOrders = {
+  $or: [
+    {
+      checkoutId: { $exists: false },
+      snapshot: { $exists: false },
+      payment: { $exists: false },
+    },
+    { "payment.financialStatus": "confirmed", checkoutId: { $type: "string" } },
+  ],
+};
+
+function presentOrder(document) {
+  const order = document.toObject ? document.toObject() : document;
+  if (!order.checkoutId) return order;
+  const { _id, user, status, createdAt, updatedAt, snapshot, payment } = order;
+  return {
+    _id,
+    user,
+    status,
+    createdAt,
+    updatedAt,
+    amountCents: snapshot.amountCents,
+    currency: snapshot.currency,
+    financialStatus: payment.financialStatus,
+    products: snapshot.products.map(({ unitPriceCents, ...line }) => ({
+      ...line,
+      price: String(unitPriceCents),
+    })),
+  };
+}
 
 const updateSchema = Yup.object({
-  status: Yup.string().required(),
+  status: Yup.string()
+    .oneOf([
+      "Pedido Realizado",
+      "Pedido pronto",
+      "Pedido à caminho",
+      "Pedido cancelado",
+      "Entregue",
+    ])
+    .required(),
 })
   .exact()
   .required();
@@ -14,22 +53,6 @@ function internalError(response) {
 }
 
 class OrderController {
-  async store(request, response) {
-    const { userId, userName } = request;
-
-    try {
-      const order = await Order.create({
-        user: { id: userId, name: userName },
-        products: request.checkout.products,
-        status: "Pedido Realizado",
-      });
-
-      return response.status(201).json(order);
-    } catch {
-      return internalError(response);
-    }
-  }
-
   async update(request, response) {
     const { id } = request.params;
     if (!isObjectIdOrHexString(id)) {
@@ -47,7 +70,7 @@ class OrderController {
 
     try {
       const result = await Order.updateOne(
-        { _id: id },
+        { _id: id, ...operationalOrders },
         { $set: { status: request.body.status } },
       );
       if (result.matchedCount === 0) {
@@ -76,8 +99,8 @@ class OrderController {
               $expr: { $eq: [{ $type: "$user.id" }, "string"] },
             };
 
-      const orders = await Order.find(filter);
-      return response.status(200).json(orders);
+      const orders = await Order.find({ ...filter, ...operationalOrders });
+      return response.status(200).json(orders.map(presentOrder));
     } catch {
       return internalError(response);
     }

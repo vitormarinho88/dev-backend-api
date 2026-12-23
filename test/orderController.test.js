@@ -5,7 +5,7 @@ import { after, before, beforeEach, test } from "node:test";
 import jwt from "jsonwebtoken";
 import Product from "../src/app/models/product.js";
 import User from "../src/app/models/user.js";
-import Order from "../src/app/schemas/Order.js";
+import Order from "../src/app/schemas/order.js";
 
 const origin = "http://localhost:5173";
 process.env.NODE_ENV = "test";
@@ -16,6 +16,9 @@ process.env.STRIPE_SECRET_KEY = randomBytes(32).toString("hex");
 process.env.CORS_ALLOWED_ORIGINS = origin;
 
 const { default: app } = await import("../src/app.js");
+const { operationalOrders } = await import(
+  "../src/app/controllers/orderController.js"
+);
 let server;
 let baseUrl;
 
@@ -63,6 +66,14 @@ function session(user, expiresIn = "1h") {
   return `devgamers_session=${token}`;
 }
 
+function checkout(headers, body) {
+  return fetch(new URL("/create-payment-intent", baseUrl), {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 async function writeHeaders(user) {
   const cookie = session(user);
   const result = await fetch(new URL("/sessions/csrf", baseUrl), {
@@ -104,7 +115,7 @@ beforeEach((t) => {
     [a, b, empty, admin, revoked].find((user) => user.id === id),
   );
   find = t.mock.method(Order, "find", async (filter) => {
-    if (!filter || !Object.keys(filter).length) return orders;
+    if (!filter["user.id"]) return orders;
     return orders.filter((order) => order.user?.id === filter["user.id"]);
   });
   catalog = t.mock.method(Product, "findAll", async () => [product]);
@@ -147,6 +158,7 @@ for (const [user, expected] of [
     assert.equal(find.mock.callCount(), 1);
     assert.deepEqual(find.mock.calls[0].arguments, [
       {
+        ...operationalOrders,
         "user.id": user.id,
         $expr: { $eq: [{ $type: "$user.id" }, "string"] },
       },
@@ -177,7 +189,7 @@ test("only current PostgreSQL admin access permits a global query, even within o
   const allowed = await fetch(baseUrl, { headers });
   assert.equal(allowed.status, 200);
   assert.deepEqual(await allowed.json(), orders);
-  assert.deepEqual(find.mock.calls[0].arguments, [{}]);
+  assert.deepEqual(find.mock.calls[0].arguments, [operationalOrders]);
   lookup.mock.mockImplementation(async () => ({ ...admin, admin: false }));
   const restricted = await fetch(baseUrl, { headers });
   assert.equal(restricted.status, 200);
@@ -190,7 +202,7 @@ test("a missing account cannot read or create orders with its old cookie", async
   const headers = await writeHeaders(account("Deleted", true));
   assert.equal((await fetch(baseUrl, { headers })).status, 401);
   const cart = { products: [{ id: product.id, quantity: 2 }] };
-  assert.equal((await write(headers, cart)).status, 401);
+  assert.equal((await checkout(headers, cart)).status, 401);
   assert.equal(find.mock.callCount(), 0);
   assert.equal(catalog.mock.callCount(), 0);
   assert.equal(create.mock.callCount(), 0);
@@ -203,7 +215,7 @@ test("access lookup errors stop all operations before MongoDB", async () => {
   const headers = await writeHeaders(admin);
   for (const result of [
     await fetch(baseUrl, { headers }),
-    await write(headers, { products: [{ id: product.id, quantity: 2 }] }),
+    await checkout(headers, { products: [{ id: product.id, quantity: 2 }] }),
     await write(headers, { status: "Entregue" }, orderA._id),
   ]) {
     assert.equal(result.status, 500);
@@ -215,7 +227,7 @@ test("access lookup errors stop all operations before MongoDB", async () => {
   );
 });
 
-test("POST /order uses the session, catalog and initial status despite protected fields", async () => {
+test("retired POST /order rejects forged owner, paid status and product fields without writes", async () => {
   const result = await write(await writeHeaders(a), {
     _id: orderB._id,
     user: b,
@@ -229,23 +241,17 @@ test("POST /order uses the session, catalog and initial status despite protected
       { id: product.id, quantity: 2, price: 0, name: "Wrong", user: b },
     ],
   });
-  assert.equal(result.status, 201);
-  const expected = {
-    user: orderA.user,
-    products: [{ ...product, category: product.category.name, quantity: 2 }],
-    status: "Pedido Realizado",
-  };
-  assert.deepEqual(await result.json(), expected);
-  assert.deepEqual(create.mock.calls[0].arguments, [expected]);
-  assert.deepEqual(catalog.mock.calls[0].arguments[0].where, {
-    id: [product.id],
-  });
+  assert.equal(result.status, 410);
+  assert.equal(create.mock.callCount(), 0);
+  assert.equal(catalog.mock.callCount(), 0);
 });
 
 test("POST /order rejects structured product identifiers before persistence", async () => {
   const headers = await writeHeaders(a);
   for (const id of [{ $ne: null }, [7], "7", 7.5]) {
-    const result = await write(headers, { products: [{ id, quantity: 1 }] });
+    const body = { products: [{ id, quantity: 1 }] };
+    assert.equal((await write(headers, body)).status, 410);
+    const result = await checkout(headers, body);
     assert.equal(result.status, 400);
   }
   assert.equal(catalog.mock.callCount(), 0);
@@ -280,7 +286,7 @@ test("administrative PUT /order/:id updates only status for the requested ID", a
     message: "Status update Succefully",
   });
   assert.deepEqual(update.mock.calls[0].arguments, [
-    { _id: orderB._id },
+    { _id: orderB._id, ...operationalOrders },
     { $set: { status: "Entregue" } },
   ]);
 });
@@ -295,6 +301,8 @@ test("PUT rejects owner changes, extra fields, operators and malformed IDs witho
     { $set: { user: b } },
     { status: { $ne: "" } },
     { status: "" },
+    { status: "confirmed" },
+    { payment: { financialStatus: "confirmed" } },
   ]) {
     const result = await write(
       headers,

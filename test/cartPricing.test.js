@@ -5,7 +5,7 @@ import { after, before, beforeEach, test } from "node:test";
 import jwt from "jsonwebtoken";
 import Product from "../src/app/models/product.js";
 import User from "../src/app/models/user.js";
-import Order from "../src/app/schemas/Order.js";
+import Order from "../src/app/schemas/order.js";
 import {
   InvalidCartError,
   parseCart,
@@ -17,13 +17,14 @@ process.env.NODE_ENV = "test";
 process.env.AUTH_MODE = "cookie";
 process.env.JWT_SECRET = randomBytes(32).toString("base64url");
 process.env.CSRF_SECRET = randomBytes(32).toString("base64url");
-process.env.STRIPE_SECRET_KEY = randomBytes(32).toString("hex");
+process.env.STRIPE_SECRET_KEY = `sk_test_${randomBytes(32).toString("hex")}`;
+process.env.STRIPE_WEBHOOK_SECRET = `whsec_${randomBytes(32).toString("hex")}`;
 process.env.CORS_ALLOWED_ORIGINS = origin;
 
 const { default: app } = await import("../src/app.js");
-const { paymentIntents } = await import(
-  "../src/app/controllers/Stripe/CreatePaymentIntentController.js"
-);
+const {
+  stripe: { paymentIntents },
+} = await import("../src/config/stripe.js");
 const user = { id: randomUUID(), name: "Buyer", admin: false };
 const intentPath = "/create-payment-intent";
 const products = [
@@ -49,7 +50,14 @@ const cart = {
     { id: 9, quantity: 1 },
   ],
 };
-const intent = { id: "pi_fixture", client_secret: "checkout_fixture" };
+const intent = {
+  id: "pi_fixture",
+  client_secret: "pi_fixture_secret_example",
+  object: "payment_intent",
+  status: "requires_payment_method",
+  livemode: false,
+  amount_received: 0,
+};
 let server;
 let base;
 let headers;
@@ -94,7 +102,18 @@ beforeEach((t) => {
   catalog = t.mock.method(Product, "findAll", async ({ where }) =>
     products.filter((product) => where.id.includes(product.id)).reverse(),
   );
-  create = t.mock.method(paymentIntents, "create", async () => intent);
+  create = t.mock.method(paymentIntents, "create", async (params) => ({
+    ...params,
+    ...intent,
+  }));
+  t.mock.method(Order.collection, "indexes", async () =>
+    ["checkoutId", "payment.paymentIntentId"].map((path) => ({
+      unique: true,
+      key: { [path]: 1 },
+      partialFilterExpression: { [path]: { $type: "string" } },
+    })),
+  );
+  t.mock.method(Order, "updateOne", async () => ({ modifiedCount: 1 }));
   persist = t.mock.method(Order, "create", async (order) => order);
 });
 
@@ -221,11 +240,27 @@ const invalidBodies = [
   ],
 ];
 
+function isValidJson(value) {
+  try {
+    JSON.parse(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 for (const [label, ...bodies] of invalidBodies) {
   test(`payment and order reject ${label} before any database access`, async () => {
     for (const body of bodies) {
       for (const path of [intentPath, "/order"]) {
         const response = await post(body, path);
+        if (
+          path === "/order" &&
+          (typeof body !== "string" || isValidJson(body))
+        ) {
+          assert.equal(response.status, 410);
+          continue;
+        }
         assert.equal(response.status, 400);
         assert.deepEqual(await response.json(), { error: "Invalid cart" });
       }
@@ -293,7 +328,13 @@ for (const [label, price] of [
     });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.deepEqual(await response.json(), {
+    const data = await response.json();
+    const { checkoutId } = persist.mock.calls[0].arguments[0];
+    assert.deepEqual(data, {
+      checkoutId,
+      amountCents: 3000,
+      currency: "brl",
+      financialStatus: "awaiting_payment",
       clientSecret: intent.client_secret,
       dpmCheckerLink:
         "https://dashboard.stripe.com/settings/payment_methods/review?transaction_id=pi_fixture",
@@ -304,11 +345,12 @@ for (const [label, price] of [
         amount: 3000,
         currency: "brl",
         automatic_payment_methods: { enabled: true },
-        metadata: { userId: user.id },
+        metadata: { userId: user.id, checkoutId },
       },
+      { idempotencyKey: `checkout-${checkoutId}` },
     ]);
     assert.equal(catalog.mock.callCount(), 1);
-    assert.equal(persist.mock.callCount(), 0);
+    assert.equal(persist.mock.callCount(), 1);
   });
 }
 
@@ -326,7 +368,10 @@ for (const [label, rows, status] of [
   test(`both operations fail closed for ${label}`, async () => {
     catalog.mock.mockImplementation(async () => rows);
     for (const path of [intentPath, "/order"]) {
-      assert.equal((await post(cart, path)).status, status);
+      assert.equal(
+        (await post(cart, path)).status,
+        path === intentPath ? status : 410,
+      );
     }
     assertNoWrites();
   });
@@ -341,6 +386,10 @@ test("catalog errors cannot fall back to client prices or expose database detail
       { products: [{ id: 7, quantity: 1, price: 300 }] },
       path,
     );
+    if (path === "/order") {
+      assert.equal(response.status, 410);
+      continue;
+    }
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { error: "Internal server error" });
   }
@@ -363,7 +412,10 @@ test("inconsistent catalog prices stop both writes without rounding", async () =
       { ...products[1], price },
     ]);
     for (const path of [intentPath, "/order"]) {
-      assert.equal((await post(cart, path)).status, 500);
+      assert.equal(
+        (await post(cart, path)).status,
+        path === intentPath ? 500 : 410,
+      );
     }
   }
   assertNoWrites();
@@ -389,7 +441,10 @@ test("below-minimum, subtotal overflow, accumulated overflow and unsafe multipli
       ...(body.products.length === 2 ? [products[1]] : []),
     ]);
     for (const path of [intentPath, "/order"]) {
-      assert.equal((await post(body, path)).status, 400);
+      assert.equal(
+        (await post(body, path)).status,
+        path === intentPath ? 400 : 410,
+      );
     }
   }
   assertNoWrites();
@@ -408,7 +463,11 @@ test("Stripe failure returns a generic error with no SDK details, logs or contro
   });
   assert.equal(create.mock.callCount(), 1);
   assert.equal(log.mock.callCount() + error.mock.callCount(), 0);
-  assert.equal(persist.mock.callCount(), 0);
+  assert.equal(persist.mock.callCount(), 1);
+  assert.equal(
+    Order.updateOne.mock.calls[0].arguments[1].$set["payment.financialStatus"],
+    "association_uncertain",
+  );
 });
 
 test("an incomplete Stripe response cannot report success", async () => {
@@ -428,20 +487,20 @@ test("stable catalog gives the same order total and Stripe amount despite client
   };
   assert.equal((await post(body)).status, 200);
   const response = await post(body, "/order");
-  assert.equal(response.status, 201);
-  const order = await response.json();
+  assert.equal(response.status, 410);
+  const order = persist.mock.calls[0].arguments[0];
   assert.equal(order.user.id, user.id);
-  const sum = order.products.reduce(
-    (total, p) => total + p.price * p.quantity,
+  const sum = order.snapshot.products.reduce(
+    (total, p) => total + p.unitPriceCents * p.quantity,
     0,
   );
   assert.equal(sum, 3000);
   assert.equal(sum, create.mock.calls[0].arguments[0].amount);
   assert.equal(create.mock.callCount(), 1);
-  assert.equal(catalog.mock.callCount(), 2);
+  assert.equal(catalog.mock.callCount(), 1);
 });
 
-test("a catalog change between calls still affects the order independently of the intent", async () => {
+test("a catalog change after checkout cannot alter the snapshot or create a second order", async () => {
   const body = item(7, 2);
   assert.equal((await post(body)).status, 200);
   assert.equal(create.mock.calls[0].arguments[0].amount, 2598);
@@ -449,8 +508,36 @@ test("a catalog change between calls still affects the order independently of th
     { ...products[0], price: 1599 },
   ]);
   const response = await post(body, "/order");
-  assert.equal(response.status, 201);
-  const [line] = (await response.json()).products;
-  assert.equal(line.price * line.quantity, 3198);
+  assert.equal(response.status, 410);
+  const [line] = persist.mock.calls[0].arguments[0].snapshot.products;
+  assert.equal(line.unitPriceCents * line.quantity, 2598);
+  assert.equal(line.subtotalCents, 2598);
+  assert.equal(catalog.mock.callCount(), 1);
   assert.equal(create.mock.callCount(), 1);
+});
+
+test("missing indexes and snapshot write failures stop checkout before Stripe", async () => {
+  Order.collection.indexes.mock.mockImplementationOnce(async () => []);
+  assert.equal((await post()).status, 503);
+  assertNoWrites();
+  persist.mock.mockImplementation(async () => {
+    throw new Error("db");
+  });
+  assert.equal((await post()).status, 503);
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test("binding failure or substituted intent prevents client secret delivery", async () => {
+  Order.updateOne.mock.mockImplementationOnce(async () => ({
+    modifiedCount: 0,
+  }));
+  assert.equal((await post()).status, 502);
+  create.mock.mockImplementation(async (params) => ({
+    ...params,
+    ...intent,
+    metadata: { ...params.metadata, userId: randomUUID() },
+  }));
+  const response = await post();
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).clientSecret, undefined);
 });

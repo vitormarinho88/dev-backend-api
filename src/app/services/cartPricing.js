@@ -78,7 +78,15 @@ export async function priceCart(quantities) {
     if (total > maxAmountCents) {
       throw new InvalidCartError();
     }
-    products.push({ id, name, price, url, category: category.name, quantity });
+    products.push({
+      id,
+      name,
+      price,
+      url,
+      category: category.name,
+      quantity,
+      subtotalCents: Number(subtotal),
+    });
   }
   if (total < minAmountCents) {
     throw new InvalidCartError();

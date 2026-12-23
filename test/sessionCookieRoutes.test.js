@@ -6,7 +6,7 @@ import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
 import Product from "../src/app/models/product.js";
 import User from "../src/app/models/user.js";
-import Order from "../src/app/schemas/Order.js";
+import Order from "../src/app/schemas/order.js";
 
 process.env.NODE_ENV = "test";
 process.env.AUTH_MODE = "cookie";
@@ -466,7 +466,7 @@ test("login replaces pre-login CSRF and binds it to a unique cookie JWT per logi
   assert.equal((await write("/sessions", "DELETE", headers)).status, 403);
 });
 
-test("reading CSRF in a second tab preserves the first token and allows an authenticated order", async (t) => {
+test("reading CSRF in a second tab preserves the first token and reaches the protected retired order route", async (t) => {
   const headers = await authenticatedHeaders();
   const second = await fetch(`${baseUrl}/sessions/csrf`, {
     headers: { Origin: origin, Cookie: headers.Cookie },
@@ -489,9 +489,8 @@ test("reading CSRF in a second tab preserves the first token and allows an authe
   const response = await write("/order", "POST", headers, {
     products: [{ id: 7, quantity: 1 }],
   });
-  assert.equal(response.status, 201);
-  assert.equal((await response.json()).user.id, databaseUser.id);
-  assert.equal(create.mock.callCount(), 1);
+  assert.equal(response.status, 410);
+  assert.equal(create.mock.callCount(), 0);
 });
 
 test("an entire CSRF cookie/header pair cannot transfer between logins of the same user", async () => {
@@ -588,7 +587,7 @@ test("a valid authenticated token still needs a trusted origin on writes, but no
 test("valid CSRF does not override current admin permissions, including revocation", async (t) => {
   const update = t.mock.method(Order, "updateOne", async () => ({}));
   const path = "/order/507f1f77bcf86cd799439011";
-  const body = { status: "test" };
+  const body = { status: "Entregue" };
   const regular = await authenticatedHeaders();
   assert.equal((await write(path, "PUT", regular, body)).status, 403);
   databaseUser.admin = true;

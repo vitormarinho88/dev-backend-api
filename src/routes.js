@@ -3,6 +3,7 @@ import "./config/auth.js";
 import { Router } from "express";
 import multer from "multer";
 import categoryController from "./app/controllers/categoryController.js";
+import { showCheckout } from "./app/controllers/checkoutController.js";
 import OrderController from "./app/controllers/orderController.js";
 import productController from "./app/controllers/productController.js";
 import CreatePaymentIntentController from "./app/controllers/Stripe/CreatePaymentIntentController.js";
@@ -55,7 +56,12 @@ routes.put(
 );
 routes.get("/categories", categoryController.index);
 
-routes.post("/order", checkout, OrderController.store);
+routes.post("/order", (_request, response) =>
+  response
+    .status(410)
+    .json({ error: "Order creation is handled by payment confirmation" }),
+);
+routes.get("/checkouts/:checkoutId", showCheckout);
 routes.get("/order", OrderController.index);
 routes.put("/order/:id", adminMiddleware, OrderController.update);
 

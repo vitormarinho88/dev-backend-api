@@ -1,10 +1,20 @@
 import cookieParser from "cookie-parser";
 import express from "express";
+import { stripeWebhook } from "./app/controllers/Stripe/stripeWebhookController.js";
 import corsMiddleware from "./config/cors.js";
 import fileRouteConfig from "./config/fileRoutes.cjs";
 import routes from "./routes.js";
 
 const app = express();
+
+app.post(
+  "/webhooks/stripe",
+  express.raw({ type: "application/json", inflate: false }),
+  stripeWebhook,
+  (error, _request, response, _next) => {
+    return response.sendStatus(error.status === 413 ? 413 : 400);
+  },
+);
 
 app.use(corsMiddleware);
 app.use(cookieParser());
