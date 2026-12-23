@@ -2,6 +2,7 @@ import { stripe } from "../../config/stripe.js";
 import { findCurrentAccess } from "../middlewares/admin.js";
 import Order, { pendingStates } from "../schemas/order.js";
 import { requirePaymentIndexes } from "./paymentIndexes.js";
+import { fence } from "./paymentLease.js";
 import {
   fullyPaid,
   matchesIntent,
@@ -15,7 +16,7 @@ function nextState(order, intent, event) {
     !validSnapshot(order) ||
     intent.id !== payment.paymentIntentId ||
     !matchesIntent(order, intent) ||
-    (incoming && !matchesIntent(order, incoming))
+    (incoming && (incoming.id !== intent.id || !matchesIntent(order, incoming)))
   ) {
     return "inconsistent";
   }
@@ -44,8 +45,8 @@ function nextState(order, intent, event) {
   return "inconsistent";
 }
 
-// Called only by the signed webhook and the explicit local reconciliation command.
-export async function reconcilePayment(paymentIntentId, event) {
+// Only the signed webhook, durable event processor and reconciliation services call this.
+export async function reconcilePayment(paymentIntentId, event, lease) {
   if (!stripe || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId))
     throw new Error("Invalid payment");
   await requirePaymentIndexes();
@@ -69,8 +70,17 @@ export async function reconcilePayment(paymentIntentId, event) {
   ) {
     return payment.financialStatus;
   }
-  if (!pendingStates.includes(payment.financialStatus))
+  const exhausted =
+    payment.financialStatus === "reconciliation_required" &&
+    order.recovery?.issue === "recovery_exhausted";
+  if (!pendingStates.includes(payment.financialStatus) && !exhausted)
     throw new Error("Association not ready");
+  if (
+    lease &&
+    (lease.payment.revision !== payment.revision ||
+      order.recovery?.leaseToken !== lease.recovery.leaseToken)
+  )
+    throw new Error("Stale reconciliation");
   if (event && payment.lastEventId === event.id) return payment.financialStatus;
   let intent;
   try {
@@ -81,9 +91,21 @@ export async function reconcilePayment(paymentIntentId, event) {
       throw error;
   }
   let state = intent ? nextState(order, intent, event) : "inconsistent";
-  if (!state || state === payment.financialStatus)
+  if (exhausted && !["confirmed", "canceled", "inconsistent"].includes(state))
     return payment.financialStatus;
-  const changes = {};
+  if (!state || (!lease && state === payment.financialStatus))
+    return payment.financialStatus;
+  const changes = order.recovery
+    ? {
+        "recovery.leaseToken": null,
+        "recovery.leaseUntil": null,
+        "recovery.retryCount": 0,
+        "recovery.issue": null,
+        "recovery.nextRetryAt": new Date(
+          Date.now() + (state === "processing" ? 60_000 : 900_000),
+        ),
+      }
+    : {};
   if (event) changes["payment.lastEventId"] = event.id;
   if (state === "confirmed") {
     if (await findCurrentAccess(order.user.id)) {
@@ -102,6 +124,7 @@ export async function reconcilePayment(paymentIntentId, event) {
   changes["payment.financialStatus"] = state;
   const result = await Order.updateOne(
     {
+      ...(lease ? fence(lease) : {}),
       _id: order._id,
       checkoutId: order.checkoutId,
       "user.id": order.user.id,

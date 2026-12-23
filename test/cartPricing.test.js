@@ -11,6 +11,7 @@ import {
   parseCart,
   priceCart,
 } from "../src/app/services/cartPricing.js";
+import { paymentIndexes } from "../src/app/services/paymentIndexes.js";
 
 const origin = "http://localhost:5173";
 process.env.NODE_ENV = "test";
@@ -23,8 +24,8 @@ process.env.CORS_ALLOWED_ORIGINS = origin;
 
 const { default: app } = await import("../src/app.js");
 const {
-  stripe: { paymentIntents },
-} = await import("../src/config/stripe.js");
+  creationClient: { paymentIntents },
+} = await import("../src/app/services/paymentRecovery.js");
 const user = { id: randomUUID(), name: "Buyer", admin: false };
 const intentPath = "/create-payment-intent";
 const products = [
@@ -82,6 +83,10 @@ before(async () => {
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${server.address().port}`;
+});
+beforeEach(async () => {
+  user.id = randomUUID();
+  const session = `devgamers_session=${token("1h")}`;
   const csrf = await fetch(`${base}/sessions/csrf`, {
     headers: { Origin: origin, Cookie: session },
   });
@@ -106,21 +111,36 @@ beforeEach((t) => {
     ...params,
     ...intent,
   }));
-  t.mock.method(Order.collection, "indexes", async () =>
-    ["checkoutId", "payment.paymentIntentId"].map((path) => ({
-      unique: true,
-      key: { [path]: 1 },
-      partialFilterExpression: { [path]: { $type: "string" } },
-    })),
-  );
-  t.mock.method(Order, "updateOne", async () => ({ modifiedCount: 1 }));
-  persist = t.mock.method(Order, "create", async (order) => order);
+  t.mock.method(Order.collection, "indexes", async () => paymentIndexes);
+  let saved;
+  t.mock.method(Order, "findOne", (filter) => ({
+    lean: async () =>
+      saved && filter["attempt.id"] === saved.attempt.id
+        ? structuredClone(saved)
+        : null,
+  }));
+  t.mock.method(Order, "updateOne", async (_filter, update) => {
+    for (const [path, value] of Object.entries(update.$set)) {
+      const [section, key] = path.split(".");
+      saved[section][key] = value;
+    }
+    saved.payment.revision++;
+    return { modifiedCount: 1 };
+  });
+  persist = t.mock.method(Order, "create", async (order) => {
+    saved = structuredClone(order);
+    return { toObject: () => structuredClone(order) };
+  });
 });
 
 function post(body = cart, path = intentPath, auth = headers) {
   return fetch(base + path, {
     method: "POST",
-    headers: { ...auth, "Content-Type": "application/json" },
+    headers: {
+      "Idempotency-Key": randomUUID(),
+      ...auth,
+      "Content-Type": "application/json",
+    },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
@@ -336,8 +356,9 @@ for (const [label, price] of [
       currency: "brl",
       financialStatus: "awaiting_payment",
       clientSecret: intent.client_secret,
-      dpmCheckerLink:
-        "https://dashboard.stripe.com/settings/payment_methods/review?transaction_id=pi_fixture",
+      attemptId: persist.mock.calls[0].arguments[0].attempt.id,
+      orderId: null,
+      replayed: false,
     });
     assert.equal(create.mock.callCount(), 1);
     assert.deepEqual(create.mock.calls[0].arguments, [
@@ -450,22 +471,28 @@ test("below-minimum, subtotal overflow, accumulated overflow and unsafe multipli
   assertNoWrites();
 });
 
-test("Stripe failure returns a generic error with no SDK details, logs or controller retry", async (t) => {
+test("Stripe failure reports uncertainty with no SDK details, logs or controller retry", async (t) => {
   const log = t.mock.method(console, "log", () => {});
   const error = t.mock.method(console, "error", () => {});
   create.mock.mockImplementation(async () => {
     throw new Error(process.env.STRIPE_SECRET_KEY);
   });
   const response = await post();
-  assert.equal(response.status, 502);
-  assert.deepEqual(await response.json(), {
-    error: "Payment service unavailable",
-  });
+  assert.equal(response.status, 202);
+  const data = await response.json();
+  assert.equal(data.code, "PAYMENT_RESULT_UNKNOWN");
+  assert.equal(
+    JSON.stringify(data).includes(process.env.STRIPE_SECRET_KEY),
+    false,
+  );
+  assert.equal(data.clientSecret, undefined);
   assert.equal(create.mock.callCount(), 1);
   assert.equal(log.mock.callCount() + error.mock.callCount(), 0);
   assert.equal(persist.mock.callCount(), 1);
   assert.equal(
-    Order.updateOne.mock.calls[0].arguments[1].$set["payment.financialStatus"],
+    Order.updateOne.mock.calls.at(-1).arguments[1].$set[
+      "payment.financialStatus"
+    ],
     "association_uncertain",
   );
 });
@@ -473,10 +500,8 @@ test("Stripe failure returns a generic error with no SDK details, logs or contro
 test("an incomplete Stripe response cannot report success", async () => {
   create.mock.mockImplementation(async () => ({ id: "pi_incomplete" }));
   const response = await post();
-  assert.equal(response.status, 502);
-  assert.deepEqual(await response.json(), {
-    error: "Payment service unavailable",
-  });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, "REVIEW_REQUIRED");
 });
 
 test("stable catalog gives the same order total and Stripe amount despite client overrides", async () => {
@@ -528,16 +553,19 @@ test("missing indexes and snapshot write failures stop checkout before Stripe", 
 });
 
 test("binding failure or substituted intent prevents client secret delivery", async () => {
-  Order.updateOne.mock.mockImplementationOnce(async () => ({
-    modifiedCount: 0,
-  }));
-  assert.equal((await post()).status, 502);
+  Order.updateOne.mock.mockImplementationOnce(
+    async () => ({ modifiedCount: 0 }),
+    2,
+  );
+  const failed = await post();
+  assert.equal(failed.status, 202);
+  assert.equal((await failed.json()).clientSecret, undefined);
   create.mock.mockImplementation(async (params) => ({
     ...params,
     ...intent,
     metadata: { ...params.metadata, userId: randomUUID() },
   }));
   const response = await post();
-  assert.equal(response.status, 502);
+  assert.equal(response.status, 409);
   assert.equal((await response.json()).clientSecret, undefined);
 });

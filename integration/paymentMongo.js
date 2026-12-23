@@ -7,6 +7,7 @@ import mongoose from "mongoose";
 import Product from "../src/app/models/product.js";
 import User from "../src/app/models/user.js";
 import Order from "../src/app/schemas/order.js";
+import PaymentEvent from "../src/app/schemas/paymentEvent.js";
 import { createPaymentIndexes } from "../src/app/services/paymentIndexes.js";
 
 const origin = "http://localhost:5173";
@@ -17,6 +18,9 @@ process.env.STRIPE_SECRET_KEY = `sk_test_${randomBytes(32).toString("hex")}`;
 process.env.STRIPE_WEBHOOK_SECRET = `whsec_${randomBytes(32).toString("hex")}`;
 process.env.CORS_ALLOWED_ORIGINS = origin;
 const { default: app } = await import("../src/app.js");
+const { creationClient } = await import(
+  "../src/app/services/paymentRecovery.js"
+);
 const { stripe, webhookSecret } = await import("../src/config/stripe.js");
 const { reconcilePayment } = await import(
   "../src/app/services/paymentConfirmation.js"
@@ -31,7 +35,10 @@ test("real MongoDB protects snapshots, uniqueness, concurrency and owner-only ac
   const server = app.listen(0, "127.0.0.1");
   t.after(async () => {
     server.close();
-    if (mongoose.connection.name === dbName) await Order.collection.drop();
+    if (mongoose.connection.name === dbName) {
+      await Order.collection.drop();
+      await PaymentEvent.collection.drop();
+    }
     await mongoose.disconnect();
   });
   await once(server, "listening");
@@ -60,7 +67,7 @@ test("real MongoDB protects snapshots, uniqueness, concurrency and owner-only ac
     },
   ]);
   let intent;
-  t.mock.method(stripe.paymentIntents, "create", async (params) => {
+  t.mock.method(creationClient.paymentIntents, "create", async (params) => {
     intent = {
       ...params,
       id: "pi_test",
@@ -100,6 +107,7 @@ test("real MongoDB protects snapshots, uniqueness, concurrency and owner-only ac
     financialStatus: "confirmed",
     snapshot: { amountCents: 1 },
   };
+  owner["Idempotency-Key"] = randomUUID();
   const created = await request("/create-payment-intent", owner, "POST", cart);
   assert.equal(created.status, 200);
   const { checkoutId } = await created.json();
@@ -164,6 +172,7 @@ test("real MongoDB protects snapshots, uniqueness, concurrency and owner-only ac
   await assert.rejects(
     Order.collection.insertOne({
       ...record,
+      attempt: { ...record.attempt, id: randomUUID() },
       _id: new mongoose.Types.ObjectId(),
       checkoutId: randomUUID(),
     }),
@@ -172,6 +181,7 @@ test("real MongoDB protects snapshots, uniqueness, concurrency and owner-only ac
   await assert.rejects(
     Order.collection.insertOne({
       ...record,
+      attempt: { ...record.attempt, id: randomUUID() },
       _id: new mongoose.Types.ObjectId(),
       payment: { ...record.payment, paymentIntentId: "pi_other" },
     }),
@@ -218,7 +228,7 @@ test("real MongoDB protects snapshots, uniqueness, concurrency and owner-only ac
   await connect();
   assert.equal(await send("evt_0"), 200);
   const paid = await Order.findOne({ checkoutId }).lean();
-  assert.equal(paid.payment.revision, 1);
+  assert.equal(paid.payment.revision, record.payment.revision + 1);
   assert.deepEqual(paid.snapshot, record.snapshot);
   assert.equal(paid.payment.financialStatus, "confirmed");
   assert.equal(paid.payment.amountReceivedCents, 2598);
@@ -233,6 +243,10 @@ test("real MongoDB protects snapshots, uniqueness, concurrency and owner-only ac
   const state = await (await request(path, owner)).json();
   assert.deepEqual(state, {
     checkoutId,
+    attemptId: owner["Idempotency-Key"],
+    products: [
+      { id: 7, quantity: 2, unitPriceCents: 1299, subtotalCents: 2598 },
+    ],
     financialStatus: "confirmed",
     orderId: String(record._id),
     currency: "brl",

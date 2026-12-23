@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { attemptPattern } from "../services/checkoutFingerprint.js";
 
 const { Schema } = mongoose;
 const requiredString = { type: String, required: true };
@@ -36,6 +37,7 @@ const snapshot = new Schema(
 );
 
 export const pendingStates = [
+  "associated",
   "awaiting_payment",
   "processing",
   "attempt_failed",
@@ -50,6 +52,9 @@ const payment = new Schema(
       required: true,
       enum: [
         "initiated",
+        "reserved",
+        "creating",
+        "reconciliation_required",
         "association_uncertain",
         ...pendingStates,
         "canceled",
@@ -62,6 +67,32 @@ const payment = new Schema(
     issue: String,
     confirmedAt: Date,
     amountReceivedCents: { ...positive, required: false },
+  },
+  { _id: false },
+);
+
+const attempt = new Schema(
+  {
+    id: { ...requiredString, match: attemptPattern },
+    fingerprintVersion: { type: Number, required: true, enum: [1] },
+    fingerprint: { ...requiredString, match: /^[0-9a-f]{64}$/ },
+    stripeParamsVersion: { type: Number, required: true, enum: [1] },
+    stripeIdempotencyKey: requiredString,
+    stripeContext: requiredString,
+  },
+  { _id: false },
+);
+
+const recovery = new Schema(
+  {
+    leaseToken: String,
+    leaseUntil: Date,
+    leaseGeneration: { type: Number, default: 0 },
+    firstDispatchAt: Date,
+    dispatchCount: { type: Number, default: 0 },
+    nextRetryAt: Date,
+    retryCount: { type: Number, default: 0 },
+    issue: String,
   },
   { _id: false },
 );
@@ -80,6 +111,8 @@ const orderSchema = new Schema(
     status: String,
     checkoutId: { ...requiredString, immutable: true },
     snapshot: { type: snapshot, required: true, immutable: true },
+    attempt: { type: attempt, required: true, immutable: true },
+    recovery: { type: recovery, required: true },
     payment: { type: payment, required: true },
   },
   {
@@ -100,6 +133,14 @@ orderSchema.pre("bulkWrite", () => {
 const mutableFields = new Set([
   "status",
   "updatedAt",
+  "recovery.leaseToken",
+  "recovery.leaseUntil",
+  "recovery.leaseGeneration",
+  "recovery.firstDispatchAt",
+  "recovery.dispatchCount",
+  "recovery.nextRetryAt",
+  "recovery.retryCount",
+  "recovery.issue",
   "payment.paymentIntentId",
   "payment.financialStatus",
   "payment.lastEventId",
@@ -127,18 +168,28 @@ orderSchema.pre(
     for (const [operator, values] of Object.entries(update)) {
       for (const path of Object.keys(values)) {
         if (operator === "$setOnInsert" && path === "createdAt") continue;
+        const filter = this.getFilter();
+        if (path.startsWith("payment.") || path.startsWith("recovery.")) {
+          if (
+            !filter.checkoutId ||
+            !filter["payment.financialStatus"] ||
+            !Number.isSafeInteger(filter["payment.revision"]) ||
+            this.op !== "updateOne" ||
+            update.$inc?.["payment.revision"] !== 1
+          )
+            throw new Error("Expected payment revision required");
+        }
+        if (
+          path === "recovery.firstDispatchAt" &&
+          (filter["payment.financialStatus"] !== "reserved" ||
+            filter[path]?.$exists !== false)
+        )
+          throw new Error("Dispatch time already set");
         if (operator === "$inc" && path === "payment.revision") continue;
         if (operator !== "$set" || !mutableFields.has(path)) {
           throw new Error("Immutable order data");
         }
-        if (
-          path.startsWith("payment.") &&
-          (!this.getFilter().checkoutId ||
-            !this.getFilter()["payment.financialStatus"] ||
-            this.op !== "updateOne")
-        ) {
-          throw new Error("Payment transition requires expected state");
-        }
+
         if (
           path === "payment.paymentIntentId" &&
           this.getFilter()[path]?.$exists !== false

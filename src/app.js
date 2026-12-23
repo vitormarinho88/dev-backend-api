@@ -7,6 +7,13 @@ import routes from "./routes.js";
 
 const app = express();
 
+app.use(
+  ["/webhooks/stripe", "/create-payment-intent", "/checkouts", "/order"],
+  (_request, response, next) => {
+    response.set("Cache-Control", "no-store");
+    next();
+  },
+);
 app.post(
   "/webhooks/stripe",
   express.raw({ type: "application/json", inflate: false }),
@@ -23,7 +30,7 @@ app.use(express.json()); // primeiro: prepara req.body
 app.use(express.urlencoded({ extended: true }));
 // Keep malformed checkout bodies out of Express's development error pages.
 app.use(
-  ["/order", "/create-payment-intent"],
+  ["/order", "/create-payment-intent", "/checkouts"],
   (error, request, response, next) => {
     if (
       request.method !== "POST" ||

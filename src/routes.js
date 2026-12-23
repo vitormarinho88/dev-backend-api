@@ -3,7 +3,12 @@ import "./config/auth.js";
 import { Router } from "express";
 import multer from "multer";
 import categoryController from "./app/controllers/categoryController.js";
-import { showCheckout } from "./app/controllers/checkoutController.js";
+import {
+  byAttempt,
+  clientSecret,
+  listCheckouts,
+  showCheckout,
+} from "./app/controllers/checkoutController.js";
 import OrderController from "./app/controllers/orderController.js";
 import productController from "./app/controllers/productController.js";
 import CreatePaymentIntentController from "./app/controllers/Stripe/CreatePaymentIntentController.js";
@@ -11,7 +16,7 @@ import sessionsController from "./app/controllers/sessionsController.js";
 import userController from "./app/controllers/userController.js";
 import adminMiddleware from "./app/middlewares/admin.js";
 import authMiddleware from "./app/middlewares/auth.js";
-import checkout from "./app/middlewares/checkout.js";
+import checkout, { limitCheckout } from "./app/middlewares/checkout.js";
 import csrfMiddleware, { csrfOrigin } from "./app/middlewares/csrf.js";
 import multerConfig from "./config/multer.cjs";
 
@@ -61,12 +66,21 @@ routes.post("/order", (_request, response) =>
     .status(410)
     .json({ error: "Order creation is handled by payment confirmation" }),
 );
-routes.get("/checkouts/:checkoutId", showCheckout);
+const limitReads = limitCheckout("read", 90);
+routes.get("/checkouts", limitCheckout("list", 20), listCheckouts);
+routes.get("/checkouts/by-attempt", limitReads, byAttempt);
+routes.get("/checkouts/:checkoutId", limitReads, showCheckout);
+routes.post(
+  "/checkouts/:checkoutId/client-secret",
+  limitCheckout("secret", 6),
+  clientSecret,
+);
 routes.get("/order", OrderController.index);
 routes.put("/order/:id", adminMiddleware, OrderController.update);
 
 routes.post(
   "/create-payment-intent",
+  limitCheckout("create", 30),
   checkout,
   CreatePaymentIntentController.store,
 );

@@ -71,7 +71,8 @@ const corsHandler = cors({
   },
   credentials: true,
   methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "X-CSRF-Token"],
+  allowedHeaders: ["Content-Type", "X-CSRF-Token", "Idempotency-Key"],
+  exposedHeaders: ["Retry-After"],
   optionsSuccessStatus: 204,
   preflightContinue: false,
 });

@@ -1,5 +1,6 @@
 import { stripe, webhookSecret } from "../../../config/stripe.js";
 import { reconcilePayment } from "../../services/paymentConfirmation.js";
+import { deferEvent } from "../../services/paymentEvents.js";
 
 const supportedEvents = new Set([
   "payment_intent.succeeded",
@@ -56,6 +57,12 @@ export async function stripeWebhook(request, response) {
     await reconcilePayment(intent.id, event);
     return response.sendStatus(200);
   } catch {
+    try {
+      await deferEvent(event);
+    } catch {
+      console.error("Unable to persist Stripe event", event.id);
+    }
+    // Request provider redelivery too. CLI forwarding alone is not a durable queue.
     return response.sendStatus(503);
   }
 }

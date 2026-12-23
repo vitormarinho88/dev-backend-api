@@ -58,3 +58,23 @@ export function fullyPaid(order, intent) {
     intent.amount_received === order.snapshot.amountCents
   );
 }
+
+export function resumable(order, intent) {
+  return (
+    ["awaiting_payment", "attempt_failed"].includes(
+      order.payment.financialStatus,
+    ) &&
+    order.payment.paymentIntentId === intent?.id &&
+    validSnapshot(order) &&
+    matchesIntent(order, intent) &&
+    [
+      "requires_payment_method",
+      "requires_confirmation",
+      "requires_action",
+    ].includes(intent.status) &&
+    intent.amount_received === 0 &&
+    typeof intent.client_secret === "string" &&
+    intent.client_secret.startsWith(`${intent.id}_secret_`) &&
+    intent.client_secret.length > intent.id.length + 8
+  );
+}

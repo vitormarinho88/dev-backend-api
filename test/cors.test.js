@@ -119,3 +119,24 @@ test("a preflight requesting Authorization does not grant it", async () => {
   assert.match(allowed, /X-CSRF-Token/i);
   assert.doesNotMatch(allowed, /Authorization/i);
 });
+
+test("financial preflight grants exactly the three browser headers and exposes Retry-After", async () => {
+  const response = await fetch(`${baseUrl}/create-payment-intent`, {
+    method: "OPTIONS",
+    headers: {
+      Origin: "http://localhost:5173",
+      "Access-Control-Request-Method": "POST",
+      "Access-Control-Request-Headers":
+        "content-type,x-csrf-token,idempotency-key",
+    },
+  });
+  assert.equal(response.status, 204);
+  assert.deepEqual(
+    response.headers.get("access-control-allow-headers").split(","),
+    ["Content-Type", "X-CSRF-Token", "Idempotency-Key"],
+  );
+  assert.equal(
+    response.headers.get("access-control-expose-headers"),
+    "Retry-After",
+  );
+});

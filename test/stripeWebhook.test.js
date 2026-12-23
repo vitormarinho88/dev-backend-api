@@ -4,6 +4,8 @@ import { once } from "node:events";
 import { after, before, beforeEach, test } from "node:test";
 import User from "../src/app/models/user.js";
 import Order from "../src/app/schemas/order.js";
+import PaymentEvent from "../src/app/schemas/paymentEvent.js";
+import { paymentIndexes } from "../src/app/services/paymentIndexes.js";
 
 const secret = () => randomBytes(32).toString("hex");
 process.env.NODE_ENV = "test";
@@ -81,13 +83,8 @@ beforeEach((t) => {
   };
   t.mock.method(console, "error", () => {});
   t.mock.method(User, "findByPk", async () => ({ id: userId }));
-  t.mock.method(Order.collection, "indexes", async () =>
-    ["checkoutId", "payment.paymentIntentId"].map((path) => ({
-      unique: true,
-      key: { [path]: 1 },
-      partialFilterExpression: { [path]: { $type: "string" } },
-    })),
-  );
+  t.mock.method(Order.collection, "indexes", async () => paymentIndexes);
+  t.mock.method(PaymentEvent, "create", async (data) => data);
   read = t.mock.method(Order, "findOne", (query) => ({
     lean: async () =>
       query["payment.paymentIntentId"] === intent.id ? order : null,
@@ -335,4 +332,13 @@ test("uncertain database acknowledgement can be retried after the write committe
   assert.equal(await deliver(), 503);
   assert.equal(await deliver(), 200);
   assert.equal(update.mock.callCount(), 1);
+});
+
+test("a failed durable handoff must request redelivery", async () => {
+  PaymentEvent.create.mock.mockImplementation(async () => {
+    throw new Error("offline");
+  });
+  read.mock.mockImplementation(() => ({ lean: async () => null }));
+  assert.equal(await deliver(), 503);
+  assert.equal(PaymentEvent.create.mock.callCount(), 1);
 });

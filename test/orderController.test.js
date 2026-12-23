@@ -69,7 +69,11 @@ function session(user, expiresIn = "1h") {
 function checkout(headers, body) {
   return fetch(new URL("/create-payment-intent", baseUrl), {
     method: "POST",
-    headers: { ...headers, "Content-Type": "application/json" },
+    headers: {
+      ...headers,
+      "Idempotency-Key": randomUUID(),
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(body),
   });
 }
